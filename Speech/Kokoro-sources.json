@@ -1,0 +1,53 @@
+{
+  "original": {
+    "repository": "hexgrad/Kokoro-82M-v1.1-zh",
+    "revision": "01e7505bd6a7a2ac4975463114c3a7650a9f7218",
+    "license": "Apache-2.0",
+    "modelCard": "README.md",
+    "modelCardSha256": "02ed578bdd24c42f3e4ed0d88d33e923365b41e6a37e86d3a5055f75d456f8e6"
+  },
+  "conversion": {
+    "repository": "csukuangfj/kokoro-int8-multi-lang-v1_1",
+    "revision": "155831f1b4ba23b1f5c058be6a61df90cefb2a37",
+    "filesSha256": {
+      "model.int8.onnx": "bda15858163726a492d02a9a727bc263551b86ac77f90812c4b30ff41d380e26",
+      "tokens.txt": "931ab2df2400cd65d580a22402024c2347ced8ae9ea300e545144b1aacc48e14",
+      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    }
+  },
+  "deliveryModel": {
+    "file": "model.int8.onnx",
+    "sha256": "786cd4ee870d918bcaba8a826ca30eba683c350651fcad1ffc167b029f02e50e",
+    "buildScript": "Speech/build_delivery_model.py",
+    "addedInputs": ["acting_pitch", "acting_timing", "acting_spans", "acting_curve"],
+    "addedOutputs": ["/F0_proj/Conv_output_0_before_acting", "/Round_output_0"]
+  },
+  "bank": {
+    "file": "party-voices.bin",
+    "encoding": "float32 little-endian",
+    "tensorShapePerSeat": [510, 1, 256],
+    "sha256": "beee8b7fe4a5783aa1cbecedc43dd3dba3eeae92962a8669884720b4c4d69d20"
+  },
+  "voices": [
+    {
+      "seat": 1, "preset": "zf_001", "source": "voices/zf_001.pt", "tensorEntry": "01/data/0",
+      "sourceSha256": "9bdc9a87e13e9bb1ea3e7803259c2ecbfebaeeb2ff80b5d0c76df1a464c1c962",
+      "tensorSha256": "0a89ec12bb93fb9c74077924daf02568baad64e1f869389f5aaee01a386035f8"
+    },
+    {
+      "seat": 2, "preset": "zm_033", "source": "voices/zm_033.pt", "tensorEntry": "33/data/0",
+      "sourceSha256": "d1c3a847b7eb620b7843755dc1b4c1aa71bff0dc5953b75166b8ff549f464813",
+      "tensorSha256": "758e64c15efad492beebf575eb96951e0500da980bf5e8a3850d078d0430dda1"
+    },
+    {
+      "seat": 3, "preset": "zf_079", "source": "voices/zf_079.pt", "tensorEntry": "79/data/0",
+      "sourceSha256": "7f06b7376412ecda12a11c570aad191ea808a1d560f8d0ed04972eed7df85d51",
+      "tensorSha256": "2df9a9fbbd39a54077a2c5073c04c7e685ce0342b34f22fc85c25a1f7a3954c7"
+    },
+    {
+      "seat": 4, "preset": "zm_020", "source": "voices/zm_020.pt", "tensorEntry": "20/data/0",
+      "sourceSha256": "18fcd9dae42bd075603858f41400ef83775e6d3aef22c7a28fd375e8ce2e65e6",
+      "tensorSha256": "2a25ca83ddfd003c0b82d97899ff38734db8faf48e5e4076d68c69aea17705c8"
+    }
+  ]
+}

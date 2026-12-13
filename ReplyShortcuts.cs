@@ -8,8 +8,9 @@ internal sealed partial class CombatPanel
     private int? replySelection { get => Presentation.ReplySelection; set => Presentation.ReplySelection = value; }
     private bool CanReply() => CanUseCombatOverlay() && (IsHost || seenRevision >= 0)
         && state?.CurrentSide == MegaCrit.Sts2.Core.Combat.CombatSide.Player;
-    private Request[] ReplyCandidates() => displayed.Where(r => r.Active)
-        .GroupBy(r => (r.Target, r.Need)).Where(g => g.Any(r => r.Author != Viewer))
+    private Request[] ReplyCandidates() => displayed.Where(r => r.Active && r.Author != Viewer && (r.Potion == null || r.Potion.Provider == Viewer)
+        && (r.Card == null || r.Card.Provider == Viewer))
+        .GroupBy(r => (r.Target, r.Need, Id: Needs.GroupReplies(r.Need) ? 0 : r.Id))
         .Select(g => g.OrderBy(r => r.Id).First()).OrderBy(r => r.Id).ToArray();
 
     private bool HandleReplyKey(InputEventKey key)
@@ -46,9 +47,9 @@ internal sealed partial class CombatPanel
         }
         if (replySelection != request.Id) { replySelection = request.Id; Render(); }
         var reply = view.Keys.Is("回应：我来／同意", key) ? Reply.Take : view.Keys.Is("回应：做不到／打打看", key) ? Reply.Cannot : Reply.Wait;
-        var group = displayed.Where(r => r.Active && r.Target == request.Target && r.Need == request.Need);
+        var group = displayed.Where(r => r.Active && r.Target == request.Target && r.Need == request.Need && r.Potion == request.Potion && r.Card == request.Card);
         if (reply == Reply.Take && !Needs.IsTeam(request.Need) && group.Any(r => r.Author != Viewer && r.Owner.HasValue && r.Owner != Viewer)) return true;
-        Submit(new(Needs.IsSelf(request.Need) ? Operation.Respond : Operation.RespondGroup, request.Id, default, 0, reply));
+        Submit(new(Needs.GroupReplies(request.Need) ? Operation.RespondGroup : Operation.Respond, request.Id, default, 0, reply));
         return true;
     }
 }

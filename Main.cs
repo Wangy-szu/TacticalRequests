@@ -25,7 +25,7 @@ public static class Main
         new Harmony("Wanderer.TacticalRequests").PatchAll(Assembly.GetExecutingAssembly());
         if (MegaCrit.Sts2.Core.Nodes.NGame.Instance is { } game)
             Callable.From(() => AttachRewardSl.Ensure(game)).CallDeferred();
-        GD.Print("[TacticalRequests] 0.6.25 multiplayer test; Ctrl shortcuts; solo simulation disabled by default");
+        GD.Print("[TacticalRequests] 0.7.11-dev; expressive focus calls and teammate praise; Ctrl shortcuts; solo simulation disabled by default");
     }
 }
 
@@ -143,17 +143,22 @@ internal sealed partial class CombatPanel
             }
             if (testing && !CanTest) { ResetTest(); Render(); }
             UpdateTestTools(); TickPartyInspector();
-            if (requestNotice != null) requestNotice.Visible = Now < Presentation.NoticeUntil;
+            if (requestNotice != null) requestNotice.Visible = false;
             BindTargets();
             SyncCombatFont();
             callouts.Update();
             bool connected = net?.IsConnected == true;
             bool playerTurn = state.CurrentSide == CombatSide.Player;
-            if (!CanOpenWheel() || wheelTarget is { IsAlive: false } && (!wheelTarget.IsPlayer || !view.SlOnly)) view.Close();
+            if (view.PraiseRecipient is { } recipient)
+            {
+                if (!PartyOpen || inspectedPlayer != recipient || !CanPraiseTeammate(recipient)) view.Close();
+            }
+            else if (!CanOpenWheel() || wheelTarget is { IsAlive: false } && (!wheelTarget.IsPlayer || !view.SlOnly)) view.Close();
             if (testing && testBoard.Observe(TargetStates(), TestPlayers(), playerTurn)) RefreshTest();
+            if (view.IsOpen && wheelTarget?.IsEnemy == true) RefreshEnemyWheel();
             if (IsHost && connected)
             {
-                if (board.Observe(TargetStates(), Players(), playerTurn)) { revision++; Broadcast(); }
+                if (board.Observe(TargetStates(), Players(), playerTurn, AllPotionOffers(), AllCardOffers(), EnemyItemAvailable)) { revision++; Broadcast(); }
                 if (Now >= heartbeat) { heartbeat = Now + 1; Broadcast(); }
             }
         }
@@ -174,11 +179,13 @@ internal sealed partial class CombatPanel
     private Dictionary<uint, Target> TargetStates() => state!.Creatures.Where(c => c.CombatId.HasValue)
         .ToDictionary(c => c.CombatId!.Value, c => new Target(c.CombatId!.Value, c.IsPlayer, c.IsAlive,
             (int)(c.GetPower<VulnerablePower>()?.Amount ?? 0), (int)(c.GetPower<WeakPower>()?.Amount ?? 0), c.Block,
-            c.Player?.NetId, (int)(c.GetPower<StrengthPower>()?.Amount ?? 0)));
+            c.Player?.NetId, (int)(c.GetPower<StrengthPower>()?.Amount ?? 0), (int)(c.GetPower<ArtifactPower>()?.Amount ?? 0)));
 
     private void Submit(Command command)
     {
+        if (NativeSlLoad.BlockInput) return;
         if (net?.IsConnected != true || state?.CurrentSide != CombatSide.Player) return;
+        command = command with { Voice = RequestVoice.Preference.Current };
         if (testing) { ApplyTest(Viewer!.Value, command); return; }
         var message = new RequestMessage { Context = context, Round = round, Command = command };
         if (IsHost) ReceiveRequest(message, net.NetId);
@@ -186,12 +193,25 @@ internal sealed partial class CombatPanel
     }
     private void ReceiveRequest(RequestMessage message, ulong sender)
     {
+        if (NativeSlCoordinator.IsLoading || NativeSlLoad.BlockInput && (message.Command.Op == Operation.Create
+            || board.Requests.FirstOrDefault(request => request.Id == message.Command.RequestId)?.Need != Need.RequestSl)) return;
         if (disposed || failed || !IsHost || state == null || message.Context != context || message.Round != round
             || state.CurrentSide != CombatSide.Player || !CombatManager.Instance.IsInProgress) return;
         // Bound incoming UI traffic; identity comes from the game's transport, not the request body.
         if (receivedAt.TryGetValue(sender, out var time) && Now - time < 0.15) return;
         receivedAt[sender] = Now;
-        if (board.Apply(sender, message.Command, Players(), TargetStates(), Now)) { revision++; Broadcast(); }
+        var command = message.Command;
+        HashSet<PotionOffer>? potions = null;
+        HashSet<CardOffer>? cards = null;
+        if (command.Op == Operation.Create && Needs.IsEnemyItem(command.Need))
+        {
+            var options = EnemyOptions(sender, state.Creatures.FirstOrDefault(c => c.CombatId == command.Target));
+            if (command.Need == Need.EnemyCard) cards = options.Select(o => o.Card).OfType<CardOffer>().ToHashSet();
+            else potions = options.Select(o => o.Potion).OfType<PotionOffer>().ToHashSet();
+        }
+        else if (command.Op == Operation.Create && command.Need == Need.PotionSupport) potions = PotionOffers(sender);
+        else if (command.Op == Operation.Create && command.Need == Need.CardSupport) cards = CardOffers(sender);
+        if (board.Apply(sender, command, Players(), TargetStates(), Now, potions, cards)) { revision++; Broadcast(); }
     }
     private void ReceiveSnapshot(SnapshotMessage message, ulong sender)
     {
@@ -222,24 +242,26 @@ internal sealed partial class CombatPanel
         var players = state!.Players.ToList();
         int index = players.FindIndex(p => p.NetId == id);
         string name = "";
-        try { if (net != null && net.Platform != PlatformType.None) name = PlatformUtil.GetPlayerNameRaw(net.Platform, id); }
+        try { if (net != null) name = PlatformUtil.GetPlayerNameRaw(net.Platform, id) ?? ""; }
         catch { /* A temporarily unavailable platform name must not disable combat UI. */ }
         name = string.Concat(name.Where(c => !char.IsControl(c))).Trim();
+        if (name == id.ToString(System.Globalization.CultureInfo.InvariantCulture)) name = "";
         if (name.Length > 24) name = name[..24] + "…";
         string identity = index >= 0 ? $"P{index + 1}" : $"ID {id}";
         if (string.IsNullOrWhiteSpace(name)) name = compact ? identity : index >= 0 ? players[index].Creature.Name : "玩家";
         if (compact) return name;
         return $"{name} · {identity}" + (id == Viewer ? "（你）" : "");
     }
-    private bool CanUseCombatOverlay() => !KeySettingsOpen && !disposed && !failed
+    private bool CanUseCombatOverlay() => !NativeSlLoad.BlockInput && !KeySettingsOpen && !disposed && !failed
         && net?.IsConnected == true && state != null && CombatManager.Instance.IsInProgress && ui.IsVisibleInTree()
         && MegaCrit.Sts2.Core.Nodes.NGame.Instance?.GetInspectCardScreen().Visible != true;
 
+    private bool ChoosingCardOrTarget => ui.Hand.InCardPlay || ui.Hand.IsInCardSelection || NTargetManager.Instance.IsInSelection;
+    internal bool HasEscapePriority => PartyOpen || (CanUseCombatOverlay() && ChoosingCardOrTarget);
     private bool CanOpenWheel()
     {
         return CanUseCombatOverlay() && (IsHost || seenRevision >= 0)
-            && state?.CurrentSide == CombatSide.Player && !ui.Hand.InCardPlay && !ui.Hand.IsInCardSelection
-            && !NTargetManager.Instance.IsInSelection
+            && state?.CurrentSide == CombatSide.Player && !ChoosingCardOrTarget
             && tree.GetFrame() > NTargetManager.Instance.LastTargetingFinishedFrame + 1;
     }
     private void BindTargets()
@@ -257,6 +279,7 @@ internal sealed partial class CombatPanel
                 ClosePartyInspector();
                 // Target identity is captured from the clicked creature, never from the UI index.
                 wheelTarget = creature;
+                PrepareTargetWheel();
                 view.Open(creature.IsPlayer, creature.IsPlayer ? PlayerName(Viewer ?? creature.Player!.NetId, compact: true) : creature.Name,
                     node.Hitbox.GetGlobalTransformWithCanvas() * (node.Hitbox.Size / 2), creature.IsPlayer && !creature.IsAlive);
                 node.Hitbox.AcceptEvent();
@@ -304,7 +327,11 @@ internal sealed partial class CombatPanel
     {
         if (input is not InputEventKey { Pressed: true } key) return false;
         if (HandleKeySettings(key)) { ui.GetViewport().SetInputAsHandled(); return true; }
-        if (PartyOpen && key.Keycode == Key.Escape) { ClosePartyInspector(); ui.GetViewport().SetInputAsHandled(); return true; }
+        if (PartyOpen && key.Keycode == Key.Escape)
+        {
+            if (view.PraiseRecipient.HasValue) view.Close(); else ClosePartyInspector();
+            ui.GetViewport().SetInputAsHandled(); return true;
+        }
         if (CanUseCombatOverlay() && ui.GetViewport().GuiGetFocusOwner() is not (LineEdit or TextEdit))
         {
             if (view.Keys.Is("查看队友", key)) { TogglePartyInspector(); ui.GetViewport().SetInputAsHandled(); return true; }
@@ -344,6 +371,7 @@ internal sealed partial class CombatPanel
             return true;
         }
         ClosePartyInspector(); wheelTarget = target.Entity;
+        PrepareTargetWheel();
         view.Open(target.Entity.IsPlayer, target.Entity.IsPlayer ? PlayerName(Viewer ?? target.Entity.Player!.NetId, compact: true) : target.Entity.Name,
             target.Hitbox.GetGlobalTransformWithCanvas() * (target.Hitbox.Size / 2), selfShortcut && !target.Entity.IsAlive);
         ui.GetViewport().SetInputAsHandled(); return true;
@@ -360,79 +388,8 @@ internal sealed partial class CombatPanel
         UpdatePartyVisibility();
         if (focusTarget.HasValue && state?.Creatures.Any(creature => creature.CombatId == focusTarget && creature.IsAlive) != true)
             focusTarget = null;
-        foreach (var group in displayed.Where(r => r.Active).GroupBy(r => r.Target).OrderBy(g => g.Key))
-        {
-        var targetCreature = state?.Creatures.FirstOrDefault(c => c.CombatId == group.Key);
-        string title = targetCreature?.IsPlayer == true ? (testing ? "模拟角色位置 · " + string.Join("、", group.Select(r => PlayerName(r.Author)).Distinct()) : PlayerName(targetCreature.Player!.NetId)) : $"{targetCreature?.Name ?? "离场目标"} · #{group.Key}";
-        bool focusAccepted = focusTarget == group.Key;
-        var targetRows = callouts.Add(group.Key, title, targetCreature?.IsPlayer == true, group.Any(r => r.Active), group.Any(r => r.Id == replySelection), targetCreature?.IsPlayer == true ? PlayerColor(targetCreature.Player!.NetId) : null, focusAccepted);
-        foreach (var merged in group.Where(r => r.Active).GroupBy(r => r.Need).OrderBy(g => g.Key == Need.RequestSl ? 0 : 1).ThenBy(g => g.Key))
-        {
-            var request = merged.First();
-            var creature = state?.Creatures.FirstOrDefault(c => c.CombatId == request.Target);
-            string target = creature?.IsPlayer == true ? PlayerName(creature.Player!.NetId) : $"{creature?.Name ?? "离场目标"} #{request.Target}";
-            var box = new VBoxContainer(); targetRows.AddChild(box);
-            bool enemyRow = targetCreature?.IsPlayer != true;
-            var compact = enemyRow ? new HBoxContainer() : null;
-            if (enemyRow) { compact!.AddThemeConstantOverride("separation", 2); box.AddChild(compact); }
-            string authors = string.Join("、", merged.Select(r => PlayerName(r.Author)).Distinct());
-            var caption = new Label { Text = Needs.ShortText(request.Need),
-                CustomMinimumSize = new Vector2(enemyRow ? 60 : 300, 0),
-                TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, TooltipText = NeedText(request.Need) + " · " + authors };
-            if (request.Need == Need.RequestSl) caption.TooltipText += "\n" + QuickSlBridge.Status;
-            if (!enemyRow && merged.Any(r => r.Id == replySelection)) caption.Text = "▶ " + caption.Text;
-            caption.TooltipText += "\n直接回应高亮申请 · " + view.Keys.Values["回应：我来／同意"] + " 我来/同意 · " + view.Keys.Values["回应：做不到／打打看"] + " 做不到/打打看 · " + view.Keys.Values["回应：等一下"] + " 等一下 · " + view.Keys.Values["选择回应"] + " 切换申请";
-            var authorIds=merged.Select(r => r.Author).Distinct().ToArray();
-            caption.Modulate=authorIds.Length == 1 ? PlayerColor(authorIds[0]) : Colors.White;
-            if (enemyRow)
-            {
-                compact!.AddChild(new Label { Name = "ReplySelectionMarker" + request.Id,
-                    Text = merged.Any(r => r.Id == replySelection) ? "▶" : "",
-                    CustomMinimumSize = new Vector2(24, 0), MouseFilter = Control.MouseFilterEnum.Ignore });
-                compact!.AddChild(caption);
-                bool ownSelected = merged.Any(r => r.Author == Viewer) && merged.Any(r => r.Id == replySelection);
-                if (!ownSelected) AddAuthorColors(compact,authorIds,()=>{ replySelection=request.Id;Render(); });
-            }
-            else { caption.Text += " · P" + (PlayerIndex(request.Author) + 1); box.AddChild(caption); }
-            caption.MouseFilter = Control.MouseFilterEnum.Stop;
-            caption.GuiInput += input => {
-                if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true })
-                { replySelection = request.Id; caption.AcceptEvent(); Render(); }
-            };
-            string detail = request.Status switch
-            {
-                Status.Done => "✓ 已完成",
-                Status.Cancelled => "已撤销", Status.Expired => "已过期",
-                Status.Claimed => $"{PlayerName(request.Owner!.Value)} 负责", _ => Needs.IsTeam(request.Need) ? "队伍协作 · 可多人回应" : "等待队友回应"
-            };
-            string responses = string.Join("；", merged.SelectMany(r => r.Replies).Distinct().Select(reply => $"{PlayerName(reply.Key)}：{Needs.ReplyText(request.Need, reply.Value)}"));
-            caption.TooltipText += "\n" + detail + "\n" + responses;
-            if (request.Active && state?.CurrentSide == CombatSide.Player)
-            {
-                var buttons = new HBoxContainer(); buttons.AddThemeConstantOverride("separation", 2); if (enemyRow) compact!.AddChild(buttons); else box.AddChild(buttons);
-                var own = merged.FirstOrDefault(r => r.Author == Viewer);
-                if (own != null && (!enemyRow || merged.Any(r => r.Id == replySelection))) {
-                    AddButton(buttons, "×", () => Submit(new(Operation.Cancel, own.Id, default, 0, default))).TooltipText = "撤销我的申请";
-                    AddButton(buttons, "✓", () => Submit(new(Operation.Complete, own.Id, default, 0, default))).TooltipText = "我的需求已满足";
-                }
-                if (own != null && merged.All(r => r.Author == Viewer) && own.Replies.Count > 0)
-                {
-                    var latest = own.Replies.Last();
-                    buttons.AddChild(new Label { Name = "RequestReplyFeedback", Text = Needs.ShortReplyText(own.Need, latest.Value),
-                        Modulate = ReplyFeedbackColor(latest.Value), TooltipText = responses, MouseFilter = Control.MouseFilterEnum.Pass });
-                }
-                if (merged.Any(r => r.Author != Viewer)) foreach (var reply in Enum.GetValues<Reply>())
-                {
-                    var button = AddButton(buttons, Needs.ShortReplyText(request.Need, reply), () => Submit(new(targetCreature?.IsPlayer == true ? Operation.Respond : Operation.RespondGroup, request.Id, default, 0, reply)));
-                    button.TooltipText = Needs.ReplyText(request.Need, reply);
-                    button.Modulate = merged.Any(r => Viewer is ulong viewer && r.Replies.TryGetValue(viewer, out var recorded) && recorded == reply)
-                        ? ReplyFeedbackColor(reply) : Colors.White;
-                    button.Disabled = !Needs.IsTeam(request.Need) && reply == Reply.Take && merged.Any(r => r.Author != Viewer && r.Owner.HasValue && r.Owner != Viewer);
-                }
-            }
-        }
-        }
-        if (focusTarget is uint focused && !displayed.Any(request => request.Active && request.Target == focused))
+        SyncRequestsToChat();
+        if (focusTarget is uint focused)
             callouts.Add(focused, "集火目标", false, true, focusAccepted: true, reticleOnly: true);
         callouts.Update();
     }

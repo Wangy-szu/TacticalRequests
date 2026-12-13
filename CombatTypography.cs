@@ -14,6 +14,10 @@ internal sealed partial class CombatPanel
         float sourceScale = label.GetGlobalTransformWithCanvas().Y.Length();
         float targetScale = view.Rows.GetGlobalTransformWithCanvas().Y.Length();
         int size = Math.Max(1, (int)Math.Round(sourceSize * sourceScale / Math.Max(0.01f, targetScale)));
+        var font = label.LabelSettings?.Font ?? label.GetThemeFont("font");
+        view.SetFont(font);
+        TacticalChat.Active?.SetFont(font, size);
+        NativeSlCoordinator.Active?.SetFont(font);
         view.SetFontSize(size);
         if (requestNotice != null) requestNotice.AddThemeFontSizeOverride("font_size", size);
     }

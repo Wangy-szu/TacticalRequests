@@ -1,4 +1,5 @@
 using Godot;
+using TacticalRequests.Core;
 
 namespace TacticalRequests;
 
@@ -14,6 +15,7 @@ internal sealed class KeySettingsDialog
     private readonly Action opening;
     public string? capturingKey;
     private Label keyNotice = null!;
+    private readonly OptionButton voicePicker = new() { Name = "VoiceChoicePicker" };
     public readonly Dictionary<string,Button> keyButtons = new();
     public bool IsOpen => Root.Visible;
     public KeySettingsDialog(Control parent, KeyBindings keys, Action changed, Action opening, bool besideDrawPile = false)
@@ -26,14 +28,37 @@ internal sealed class KeySettingsDialog
         panel.AddThemeStyleboxOverride("panel", WheelView.BoxStyle()); Root.AddChild(panel);
         var body = new VBoxContainer(); panel.AddChild(body);
         body.AddChild(new Label { Text = "快捷键设置 · 点击右侧按钮后按新组合键" });
-        keyNotice = new Label { Text = "全局操作使用 Alt/Ctrl；Esc 取消录入或关闭。设置仅影响本机。", AutowrapMode = TextServer.AutowrapMode.WordSmart }; body.AddChild(keyNotice);
+        keyNotice = new Label { Text = "全局快捷键使用 Alt/Ctrl。Esc 取消录入或关闭。", AutowrapMode = TextServer.AutowrapMode.WordSmart }; body.AddChild(keyNotice);
+        var preferenceRow = new HBoxContainer(); body.AddChild(preferenceRow);
+        preferenceRow.AddChild(new Label { Text = "我的播报音色" });
+        preferenceRow.AddChild(voicePicker);
+        voicePicker.TooltipText = "队友听到你的请求和回应时会使用这个音色";
+        voicePicker.AddItem("自动（按队伍位置）", (int)VoiceChoice.Automatic);
+        for (int slot = 0; slot < SpeechMix.VoiceNames.Length; slot++)
+            voicePicker.AddItem(SpeechMix.VoiceNames[slot], slot + 1);
+        RefreshVoiceChoice();
+        voicePicker.ItemSelected += index =>
+        {
+            var choice = (VoiceChoice)voicePicker.GetItemId((int)index);
+            capturingKey = null; pendingConflict = null; allowConflict.Hide();
+            if (RequestVoice.Preference.TrySet(choice))
+                keyNotice.Text = $"已保存「{voicePicker.GetItemText((int)index)}」，从下一条请求或回应起生效。";
+            else { RefreshVoiceChoice(); keyNotice.Text = "未能保存音色，请检查游戏用户目录的写入权限。"; }
+        };
+        var voices = new HBoxContainer(); body.AddChild(voices);
+        voices.AddChild(new Label { Text = "语音试听" });
+        for (int slot = 0; slot < SpeechMix.VoiceNames.Length; slot++)
+        {
+            int preset = slot;
+            AddButton(voices, SpeechMix.VoiceNames[preset], () => PreviewVoice(preset));
+        }
         var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(590,500) }; body.AddChild(scroll);
-        void Layout() { var size = parent.GetViewportRect().Size; entry.Position = new Vector2(besideDrawPile ? 130 : 12, size.Y - 52); panel.Position = new Vector2(Math.Max(12,(size.X - 620)/2),Math.Max(82,(size.Y - 650)/2)); scroll.CustomMinimumSize = new Vector2(590,Math.Clamp(size.Y - 300,200,500)); }
+        void Layout() { var size = parent.GetViewportRect().Size; entry.Position = new Vector2(besideDrawPile ? 130 : 12, size.Y - 52); panel.Position = new Vector2(Math.Max(12,(size.X - 620)/2),Math.Max(12,(size.Y - 700)/2)); scroll.CustomMinimumSize = new Vector2(590,Math.Clamp(size.Y - 340,100,500)); }
         Root.Resized += Layout; Layout();
         var list = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill }; scroll.AddChild(list);
         list.AddChild(new Label {
             Name = "WheelInstructions",
-            Text = "轮盘操作说明\n点击选项或按对应格子的按键发送。鼠标右键选项，或按 Shift＋该格按键，可替换指令。点击轮盘中心、外部空白或按 Esc 关闭。\n下方可修改自己的轮盘、鼠标下怪物轮盘、回应及各格按键。",
+            Text = "点击扇区或按格子快捷键发送。自己的轮盘按 Tab 切换交互牌和药水。怪物轮盘前四格固定，后两格显示队友可对目标使用的手牌和药水，按 Tab 或点击箭头翻页。按 Esc 关闭。",
             CustomMinimumSize = new Vector2(560, 0),
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
@@ -60,8 +85,21 @@ internal sealed class KeySettingsDialog
         entry.Pressed += Open;
         Root.TreeExiting += () => { if (ReferenceEquals(Active,this)) Active = null; };
     }
-    public void Open() { opening(); capturingKey = null; pendingConflict = null; allowConflict.Hide(); Active = this; Root.Show(); }
-    public void Close() { capturingKey = null; pendingConflict = null; allowConflict.Hide(); Root.Hide(); if (ReferenceEquals(Active,this)) Active = null; }
+    private void RefreshVoiceChoice() => voicePicker.Select(voicePicker.GetItemIndex((int)RequestVoice.Preference.Current));
+    public void Open() { opening(); capturingKey = null; pendingConflict = null; allowConflict.Hide(); RefreshVoiceChoice(); Active = this; Root.Show(); }
+    public void Close() { TacticalChat.Active?.StopVoicePreview(); capturingKey = null; pendingConflict = null; allowConflict.Hide(); Root.Hide(); if (ReferenceEquals(Active,this)) Active = null; }
+    private void PreviewVoice(int slot)
+    {
+        if (TacticalChat.Active is not { } chat) { keyNotice.Text = "语音尚未就绪，请稍后再试。"; return; }
+        string name = SpeechMix.VoiceNames[slot];
+        keyNotice.Text = $"正在准备{name}…";
+        if (!chat.TryPreviewVoice(slot, source =>
+        {
+            if (!GodotObject.IsInstanceValid(keyNotice) || !IsOpen) return;
+            keyNotice.Text = source == null ? "未能生成语音，请确认已安装完整 VoicePack。" :
+                $"正在试听{name}（{(source == "Kokoro" ? "离线语音" : "系统语音")}）";
+        })) keyNotice.Text = "正在播报队伍指令，结束后可以试听。";
+    }
     private void RefreshLabels() { foreach (var pair in keyButtons) pair.Value.Text = keys.Values[pair.Key].ToString(); changed(); }
     public bool Handle(InputEventKey key)
     {

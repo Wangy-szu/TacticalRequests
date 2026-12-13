@@ -2,7 +2,10 @@ using Godot;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.HoverTips;
+using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using System.Text.RegularExpressions;
 using System.Text.Json;
 
@@ -15,6 +18,7 @@ internal sealed partial class CombatPanel
     private HBoxContainer partyTabs = null!;
     private Label partyTitle = null!;
     private HBoxContainer partyPotions = null!;
+    private Button partyPraise = null!;
     private ScrollContainer partyScroll = null!;
     private PanelContainer partyPanel = null!;
     private Button partyOpen = null!;
@@ -31,10 +35,20 @@ internal sealed partial class CombatPanel
 
     private void BuildPartyInspector()
     {
+        // The combat UI sits below the native potion belt and the game's hover tips.
+        var host = new Control { Name = "TacticalHandUi", MouseFilter = Control.MouseFilterEnum.Ignore };
+        ui.AddChild(host); host.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        view.Root.VisibilityChanged += () =>
+        {
+            if (!GodotObject.IsInstanceValid(host)) return;
+            host.Visible = view.Root.Visible;
+            if (!host.Visible && PartyOpen) ClosePartyInspector();
+        };
+        view.Root.TreeExiting += () => { if (GodotObject.IsInstanceValid(host)) host.QueueFree(); };
         partyOpen = new Button { Name = "PartyInspectButton", Position = new Vector2(512, 90), TooltipText = "查看队友手牌和药水" };
-        view.Root.AddChild(partyOpen); partyOpen.Pressed += TogglePartyInspector;
+        host.AddChild(partyOpen); partyOpen.Pressed += TogglePartyInspector;
         partyOverlay = new Control { Name = "PartyInspector", MouseFilter = Control.MouseFilterEnum.Ignore, Visible = false };
-        view.Root.AddChild(partyOverlay); partyOverlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        host.AddChild(partyOverlay); partyOverlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 
         LoadPartyPosition();
         var panel = new PanelContainer { Name = "PartyInspectPanel", Position = partyPosition }; partyPanel = panel;
@@ -47,6 +61,12 @@ internal sealed partial class CombatPanel
             MouseDefaultCursorShape = Control.CursorShape.Drag }; heading.AddChild(partyTitle);
         partyTitle.GuiInput += DragPartyInspector;
         partyPotions = new HBoxContainer(); heading.AddChild(partyPotions);
+        partyPraise = AddButton(heading, "夸赞", OpenPraiseWheel);
+        partyPraise.Name = "PartyPraiseButton";
+        partyPraise.TooltipText = "选择一句话夸赞这位队友";
+        view.PraiseSelected = (recipient, line) => PartyOpen && inspectedPlayer == recipient
+            && CanPraiseTeammate(recipient) && TacticalChat.Active?.SendPraise(recipient, line) == true;
+        view.PraiseClosed = () => partyPanel.Show();
         AddButton(heading, "×", ClosePartyInspector).TooltipText = "关闭 · Esc";
         partyTabs = new HBoxContainer { Visible = false }; body.AddChild(partyTabs);
         var scroll = new ScrollContainer { CustomMinimumSize = new Vector2(580, 150), VerticalScrollMode = ScrollContainer.ScrollMode.Disabled, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; partyScroll = scroll;
@@ -59,7 +79,20 @@ internal sealed partial class CombatPanel
     {
         if (partyOverlay == null) return;
         StopPartyDrag();
+        if (view.PraiseRecipient.HasValue) view.Close();
         partyOverlay.Hide(); ClearPartyContent(); UpdatePartyVisibility(); UpdateTestTools();
+    }
+    private bool CanPraiseTeammate(ulong id) => CanUseCombatOverlay() && !ChoosingCardOrTarget
+        && net is { Type: NetGameType.Host or NetGameType.Client } && id != net.NetId && Players().Contains(id);
+
+    private void OpenPraiseWheel()
+    {
+        if (!PartyOpen || inspectedPlayer is not { } id || !CanPraiseTeammate(id)) return;
+        StopPartyDrag();
+        var anchor = partyPraise.GetGlobalTransformWithCanvas() * (partyPraise.Size / 2);
+        wheelTarget = null;
+        partyPanel.Hide();
+        view.OpenPraise(id, PlayerName(id, compact: true), anchor);
     }
     private void ClearPartyContent()
     {
@@ -103,6 +136,8 @@ internal sealed partial class CombatPanel
     {
         Player? player = state?.Players.FirstOrDefault(p => p.NetId == inspectedPlayer);
         if (player == null) { ClosePartyInspector(); return; }
+        partyPraise.Visible = net is { Type: NetGameType.Host or NetGameType.Client } && player.NetId != net.NetId;
+        partyPraise.Disabled = !CanPraiseTeammate(player.NetId);
         var cards = player.PlayerCombatState?.Hand.Cards.ToArray() ?? [];
         var potions = player.PotionSlots.ToArray();
         partyTitle.Text = (state!.Players.Count() == 1 ? "单人预览 · " : "") + PlayerName(player.NetId) + $" · {cards.Length} 张";
@@ -114,10 +149,16 @@ internal sealed partial class CombatPanel
         }
         ClearPartyContent(); shownCards = cards; shownPotions = potions;
         partyPotions.AddChild(new Label { Text = $"药水 {potions.Count(p => p != null)}/{potions.Length}" });
-        foreach (var potion in potions.Where(p => p != null).Cast<PotionModel>())
-            partyPotions.AddChild(new TextureRect { Texture = potion.Image, CustomMinimumSize = new Vector2(26,26), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-                TooltipText = potion.Title.GetFormattedText() + "\n" + Regex.Replace(potion.DynamicDescription.GetFormattedText(), @"\[[^\]]*\]", "") });
-        float width = Math.Min(780, partyOverlay.GetViewportRect().Size.X - 48);
+        foreach (var potion in potions.OfType<PotionModel>())
+        {
+            var icon = new TextureRect { Texture = potion.Image, CustomMinimumSize = new Vector2(26, 26),
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                MouseFilter = Control.MouseFilterEnum.Stop };
+            partyPotions.AddChild(icon);
+            icon.MouseEntered += () => NHoverTipSet.CreateAndShow(icon, potion.HoverTips, HoverTipAlignment.Right);
+            icon.MouseExited += () => NHoverTipSet.Remove(icon);
+        }
+        float width = Math.Min(780, Math.Max(116, partyOverlay.Size.X - 48));
         partyScroll.CustomMinimumSize = new Vector2(width, 150);
         partyPanel.Size = Vector2.Zero;
         if (cards.Length == 0) partyContent.AddChild(new Label { Text = "当前没有手牌" });
@@ -136,8 +177,14 @@ internal sealed partial class CombatPanel
                 int selected = snapshot.IndexOf(model);
                 if (selected < 0) return;
                 cell.AcceptEvent();
-                ClosePartyInspector();
-                MegaCrit.Sts2.Core.Nodes.NGame.Instance!.GetInspectCardScreen().Open(snapshot, selected, false);
+                // Finish dispatching the click before removing its control and opening the stock screen.
+                var owner = inspectedPlayer;
+                Callable.From(() =>
+                {
+                    if (disposed || !PartyOpen || inspectedPlayer != owner || MegaCrit.Sts2.Core.Nodes.NGame.Instance is not { } game) return;
+                    ClosePartyInspector();
+                    game.GetInspectCardScreen().Open(snapshot, selected, false);
+                }).CallDeferred();
             };
             var card = NCard.Create(model);
             if (card == null) { cell.AddChild(new Label { Text = model.Title }); continue; }
@@ -169,9 +216,11 @@ internal sealed partial class CombatPanel
 
     private void ClampPartyPosition()
     {
-        var space = partyOverlay.GetViewportRect().Size - partyPanel.Size - new Vector2(8, 8);
+        var space = partyOverlay.Size - partyPanel.Size - new Vector2(8, 8);
+        float bottom = Math.Max(8, space.Y);
+        float top = Math.Clamp(PotionPopupLayer.BeltRect(partyOverlay).End.Y + 4, 8, bottom);
         partyPosition = new Vector2(Mathf.Clamp(partyPosition.X, 8, Math.Max(8, space.X)),
-            Mathf.Clamp(partyPosition.Y, 8, Math.Max(8, space.Y)));
+            Mathf.Clamp(partyPosition.Y, top, bottom));
         partyPanel.Position = partyPosition;
     }
 

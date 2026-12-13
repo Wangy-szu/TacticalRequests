@@ -11,6 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tests/**" />
+    <Compile Remove="Speech/**" />
+    <None Remove="Speech/bin/**;Speech/obj/**" />
     <Reference Include="sts2" HintPath="$(GameDirectory)/data_sts2_windows_x86_64/sts2.dll" Private="false" />
     <Reference Include="GodotSharp" HintPath="$(GameDirectory)/data_sts2_windows_x86_64/GodotSharp.dll" Private="false" />
     <Reference Include="0Harmony" HintPath="$(GameDirectory)/data_sts2_windows_x86_64/0Harmony.dll" Private="false" />

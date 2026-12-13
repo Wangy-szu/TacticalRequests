@@ -82,7 +82,6 @@ internal sealed partial class CombatPanel
                 if (!changed) continue;
                 var color = reply.Value == Reply.Cannot ? new Color("ff887d") : reply.Value == Reply.Wait ? new Color("ffd07d") : PlayerColor(reply.Key);
                 Show(request, (reply.Key == Viewer ? "已回应" : PlayerName(reply.Key)) + " · " + Needs.ShortText(request.Need) + " · " + Needs.ShortReplyText(request.Need, reply.Value), color);
-                if (reply.Key != Viewer) PlayReplySound(reply.Value);
             }
         }
         foreach (int id in knownRequests.Keys.Where(id => !displayed.Any(r => r.Id == id)).ToArray()) knownRequests.Remove(id);
@@ -94,6 +93,6 @@ internal sealed partial class CombatPanel
             presentation.NoticeUntil = 0;
         requestNotice.Text = presentation.NoticeText;
         requestNotice.Modulate = presentation.NoticeColor;
-        requestNotice.Visible = Now < presentation.NoticeUntil;
+        requestNotice.Visible = false;
     }
 }

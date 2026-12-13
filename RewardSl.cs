@@ -21,6 +21,7 @@ public sealed class RewardSlRequest
     public int Id { get; set; }
     public ulong Author { get; set; }
     public Dictionary<ulong, Reply> Votes { get; set; } = new();
+    public RequestVoices Voices { get; set; } = new();
 }
 
 public sealed class RewardSlMessage : INetMessage
@@ -30,6 +31,7 @@ public sealed class RewardSlMessage : INetMessage
     public byte Operation { get; set; }
     public ulong Author { get; set; }
     public Reply Reply { get; set; }
+    public VoiceChoice Voice { get; set; }
     public List<RewardSlRequest> Requests { get; set; } = new();
     public bool ShouldBroadcast => false;
     public bool ShouldBuffer => false;
@@ -50,7 +52,7 @@ public sealed class RewardSlMessage : INetMessage
         for (int index = 0; index < count; index++) data[index] = reader.ReadByte();
         var message = JsonSerializer.Deserialize<RewardSlMessage>(data) ?? throw new InvalidDataException("Missing reward request");
         Context = message.Context; Revision = message.Revision; Operation = message.Operation;
-        Author = message.Author; Reply = message.Reply; Requests = message.Requests;
+        Author = message.Author; Reply = message.Reply; Voice = message.Voice; Requests = message.Requests;
     }
 }
 
@@ -61,7 +63,7 @@ internal static class AttachRewardSl
     internal static void Ensure(NGame game)
     {
         if (GodotObject.IsInstanceValid(game) && !game.HasNode("TacticalRewardSl")) _ = new RewardSlPanel(game);
-        QuickSlBridge.Ensure(game);
+        NativeSlCoordinator.Ensure(game);
         TacticalChat.Ensure(game);
     }
 }
@@ -71,7 +73,6 @@ internal sealed class RewardSlPanel
     internal static RewardSlPanel? Active;
     private readonly Control root;
     private readonly VBoxContainer rows;
-    private readonly Label integrationStatus;
     private readonly AudioStreamPlayer audio;
     private readonly Dictionary<Reply, AudioStreamWav> sounds = new();
     private double lastSound = double.NegativeInfinity;
@@ -79,8 +80,10 @@ internal sealed class RewardSlPanel
     private string context = "";
     private int revision, seen = -1;
     private int nextRequestId;
+    private int selectedRequestId;
     private int renderedRevision = -1;
     private double heartbeat;
+    private bool wasActive;
     private List<RewardSlRequest> requests = new();
     private readonly Dictionary<ulong, double> lastCommand = new();
     private bool Host => net?.Type != NetGameType.Client;
@@ -107,7 +110,6 @@ internal sealed class RewardSlPanel
         audio = new AudioStreamPlayer { VolumeDb = -16 }; layer.AddChild(audio);
         rows = new VBoxContainer { Position = new Vector2(24, 180), CustomMinimumSize = new Vector2(360, 0) };
         root.AddChild(rows);
-        integrationStatus = new Label { MouseFilter = Control.MouseFilterEnum.Ignore }; root.AddChild(integrationStatus);
         var timer = new Godot.Timer { WaitTime = 0.2, Autostart = true };
         layer.AddChild(timer); timer.Timeout += Tick;
         layer.TreeExiting += () => { Unregister(); if (ReferenceEquals(Active, this)) Active = null; };
@@ -135,7 +137,8 @@ internal sealed class RewardSlPanel
         bool open = active && RewardOpen();
         root.Visible = active && (open || requests.Count > 0);
         if (rows.GetChildCount() > 0) rows.GetChild<Control>(0).Visible = open;
-        if (!active) return;
+        if (!active) { wasActive = false; return; }
+        if (!wasActive) { wasActive = true; Render(); }
         if (Host && Now >= heartbeat)
         {
             heartbeat = Now + 1;
@@ -143,24 +146,25 @@ internal sealed class RewardSlPanel
             bool changed = requests.RemoveAll(request => !players.Contains(request.Author)) > 0;
             foreach (var request in requests)
                 foreach (var id in request.Votes.Keys.Where(id => !players.Contains(id)).ToArray())
-                { request.Votes.Remove(id); changed = true; }
+                { request.Votes.Remove(id); request.Voices.Replies.Remove(id); changed = true; }
             if (changed) revision++;
             Broadcast();
         }
         rows.Position = new Vector2(24, Math.Max(130, root.GetViewportRect().Size.Y - 200 - requests.Count * 90));
-        integrationStatus.Text = QuickSlBridge.Status;
-        integrationStatus.Position = rows.Position - new Vector2(0, 38);
     }
 
     private void Send(byte operation, ulong author = 0, Reply reply = Reply.Wait)
     {
+        if (NativeSlLoad.BlockInput) return;
         if (net?.IsConnected != true || context.Length == 0) return;
-        var message = new RewardSlMessage { Context = context, Operation = operation, Author = author, Reply = reply };
+        var message = new RewardSlMessage { Context = context, Operation = operation, Author = author, Reply = reply,
+            Voice = RequestVoice.Preference.Current };
         if (Host) Receive(message, net.NetId); else net.SendMessage(message);
     }
 
     private void Receive(RewardSlMessage message, ulong sender)
     {
+        if (NativeSlCoordinator.IsLoading) return;
         if (net == null || message.Context != context || context.Length == 0) return;
         var players = Players;
         if (message.Operation == 3)
@@ -168,7 +172,8 @@ internal sealed class RewardSlPanel
             if (net is not NetClientGameService client || sender != client.HostNetId || message.Revision <= seen
                 || message.Requests == null || message.Requests.Count > 4
                 || message.Requests.Any(request => request == null || request.Id <= 0 || !players.Contains(request.Author) || request.Votes == null
-                    || request.Votes.Count > 4 || request.Votes.Any(vote => vote.Key == request.Author || !players.Contains(vote.Key) || !Enum.IsDefined(vote.Value)))
+                    || request.Votes.Count > 4 || request.Voices?.ValidFor(request.Votes) != true
+                    || request.Votes.Any(vote => vote.Key == request.Author || !players.Contains(vote.Key) || !Enum.IsDefined(vote.Value)))
                 || message.Requests.Select(request => request.Author).Distinct().Count() != message.Requests.Count
                 || message.Requests.Select(request => request.Id).Distinct().Count() != message.Requests.Count) return;
             if (message.Requests.Any(request => request.Author != net.NetId && !requests.Any(previous => previous.Author == request.Author)))
@@ -184,13 +189,13 @@ internal sealed class RewardSlPanel
             seen = message.Revision; requests = message.Requests; Render(); return;
         }
         if (!Host || !players.Contains(sender) || CombatManager.Instance.IsInProgress
-            || message.Operation > 2 || !Enum.IsDefined(message.Reply)) return;
+            || message.Operation > 2 || !Enum.IsDefined(message.Reply) || !Enum.IsDefined(message.Voice)) return;
         if (lastCommand.TryGetValue(sender, out var last) && Now - last < 0.15) return;
         lastCommand[sender] = Now;
         if (message.Operation == 0)
         {
             if (requests.Any(request => request.Author == sender) || requests.Count >= 4) return;
-            requests.Add(new RewardSlRequest { Id = ++nextRequestId, Author = sender });
+            requests.Add(new RewardSlRequest { Id = ++nextRequestId, Author = sender, Voices = new() { Author = message.Voice } });
             if (sender != net.NetId) PlayNotice(Reply.Wait);
         }
         else
@@ -202,6 +207,7 @@ internal sealed class RewardSlPanel
             {
                 if (request.Author == sender || request.Votes.TryGetValue(sender, out var old) && old == message.Reply) return;
                 request.Votes[sender] = message.Reply;
+                request.Voices.SetReply(sender, message.Voice);
                 if (request.Author == net.NetId) PlayNotice(message.Reply);
             }
         }
@@ -246,18 +252,28 @@ internal sealed class RewardSlPanel
         var entry = new HBoxContainer(); rows.AddChild(entry);
         entry.Visible = RewardOpen();
         Button(entry, "申请 SL", () => Send(0));
-        foreach (var request in requests)
+        if (!CombatManager.Instance.IsInProgress && TacticalChat.Active is { } chat)
         {
-            var group = new VBoxContainer(); rows.AddChild(group);
-            var line = new HBoxContainer(); group.AddChild(line);
-            line.AddChild(new Label { Text = Name(request.Author) + " 申请 SL", TooltipText = Name(request.Author),
-                CustomMinimumSize = new Vector2(240, 0), TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis });
-            if (request.Author == net?.NetId) Button(line, "撤销", () => Send(2, request.Author));
-            else foreach (var reply in new[] { Reply.Take, Reply.Wait, Reply.Cannot })
-                Button(line, ReplyText(reply), () => Send(1, request.Author, reply));
-            if (request.Votes.Count > 0)
-                group.AddChild(new Label { Text = string.Join(" · ", request.Votes.Select(vote => Name(vote.Key) + " " + ReplyText(vote.Value))),
-                    TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis, TooltipText = string.Join("\n", request.Votes.Select(vote => Name(vote.Key) + " " + ReplyText(vote.Value))) });
+            var speech = new SpokenRequest(Need.RequestSl, OutsideCombat: true);
+            foreach (var request in requests)
+            {
+                chat.Publish($"reward:{context}:{request.Id}", request.Author, "申请 SL", speech with { Voice = request.Voices.Author }, sound: false);
+                foreach (var vote in request.Votes)
+                    chat.Publish($"reward:{context}:{request.Id}:{vote.Key}:{vote.Value}", vote.Key, ReplyText(vote.Value) + " · 申请 SL",
+                        speech with { Response = vote.Value, Voice = request.Voices.Replies.GetValueOrDefault(vote.Key) }, sound: false);
+            }
+            var selected = requests.FirstOrDefault(request => request.Id == selectedRequestId) ?? requests.FirstOrDefault();
+            var actions = new List<(string, Action, bool)>();
+            if (selected != null)
+            {
+                selectedRequestId = selected.Id;
+                if (requests.Count > 1) actions.Add(($"切换 {requests.IndexOf(selected) + 1}/{requests.Count}", () =>
+                { selectedRequestId = requests[(requests.IndexOf(selected) + 1) % requests.Count].Id; Render(); }, false));
+                if (selected.Author == net?.NetId) actions.Add(("撤销", () => Send(2, selected.Author), false));
+                else foreach (var reply in new[] { Reply.Take, Reply.Wait, Reply.Cannot })
+                    actions.Add((ReplyText(reply), () => Send(1, selected.Author, reply), false));
+            }
+            chat.SetPending(selected == null ? "" : Name(selected.Author) + " · 申请 SL", Colors.White, actions);
         }
     }
     private static string ReplyText(Reply reply) => reply switch

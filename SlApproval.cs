@@ -20,6 +20,7 @@ internal sealed partial class CombatPanel
     }
     internal void SlNotice(string text)
     {
+        TacticalChat.Active?.Publish("sl-notice:" + text + ":" + (int)Now, net?.NetId ?? 0, text);
         Presentation.NoticeRequest = null; Presentation.NoticeText = text;
         Presentation.NoticeColor = new Godot.Color("ffd07d"); Presentation.NoticeUntil = Now + 6;
         UpdateRequestNotice();

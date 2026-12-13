@@ -23,6 +23,7 @@ public static class SettingsInput
 {
     public static bool Prefix(InputEvent __0)
     {
+        if (__0 is InputEventKey chatKey && TacticalChat.Active?.HandleChatKey(chatKey) == true) return false;
         if (CombatPanel.Active?.CloseOnEscape(__0) == true) return false;
         if (__0 is not InputEventKey { Pressed: true } key || KeySettingsDialog.Active?.Handle(key) != true) return true;
         ((SceneTree)Engine.GetMainLoop()).Root.GetViewport().SetInputAsHandled(); return false;

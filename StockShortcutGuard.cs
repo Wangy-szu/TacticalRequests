@@ -49,12 +49,12 @@ internal sealed partial class CombatPanel
 public static class GuardCardShortcuts
 {
     [HarmonyPriority(Priority.First)]
-    public static bool Prefix(InputEvent __0) => CombatPanel.Active?.InterceptStockShortcut(__0) != true;
+    public static bool Prefix(InputEvent __0) => !NativeSlLoad.BlockInput && CombatPanel.Active?.InterceptStockShortcut(__0) != true;
 }
 
 [HarmonyPatch(typeof(NHotkeyManager), nameof(NHotkeyManager._UnhandledInput))]
 public static class GuardGameShortcuts
 {
     [HarmonyPriority(Priority.First)]
-    public static bool Prefix(InputEvent __0) => CombatPanel.Active?.InterceptStockShortcut(__0) != true;
+    public static bool Prefix(InputEvent __0) => !NativeSlLoad.BlockInput && CombatPanel.Active?.InterceptStockShortcut(__0) != true;
 }

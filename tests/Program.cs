@@ -1,9 +1,28 @@
 using TacticalRequests.Core;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 int checks = 0;
 void Check(bool condition, string name) { if (!condition) throw new Exception(name); Console.WriteLine("PASS " + name); checks++; }
 var peers = new HashSet<ulong> { 1, 2, 3 };
+var focusWait = new SpokenRequest(Need.Focus, "帝王蟹", Response: Reply.Wait);
+Check(focusWait.Words("青禾", null) == "青禾想想。", "short reply names its speaker for one focus target");
+Check((focusWait with { SeveralFocusTargets = true }).Words("青禾", null) == "青禾考虑集火帝王蟹。", "competing focus targets retain the target name in speech");
+Check(focusWait.Words(null, null) == "我想想。", "missing nicknames yield an ordinary first-person reply");
+foreach (var kind in Enum.GetValues<Need>())
+{
+    var line = new SpokenRequest(kind, "帝王蟹", "火焰药水");
+    var variants = new[] { line, line with { Response = Reply.Take }, line with { Response = Reply.Wait }, line with { Response = Reply.Cannot } };
+    string[] phrases = variants.Select(v => v.Words("松风", "青禾")).ToArray();
+    Check(phrases.All(p => p.StartsWith("松风", StringComparison.Ordinal) && !new[] { "可以吗", "能不能", "帮一下", "吧", "交给" }.Any(p.Contains))
+        && phrases.Distinct().Count() == 4, $"concise named announcement and distinct reply meanings for {kind}");
+}
+var slSpeech = new SpokenRequest(Need.RequestSl, Response: Reply.Cannot);
+Check(slSpeech.Words("青禾", null) == "青禾想打打看。" && (slSpeech with { OutsideCombat = true }).Words("青禾", null) == "青禾想留这次结果。", "combat and reward SL keep distinct third votes");
+var enemyItemSpeech = new SpokenRequest(Need.EnemyPotion, "帝王蟹", "火焰药水");
+Check(enemyItemSpeech.Words("松风", "青禾") == "松风叫青禾对帝王蟹用火焰药水。"
+    && (enemyItemSpeech with { Response = Reply.Take }).Words("青禾", null) == "青禾对帝王蟹用火焰药水。", "item call and reply preserve requester, holder, enemy, and item");
+Check(new SpokenRequest(Need.CardSupport, Item: " ").Words(null, null) == "我求用这张牌。", "unknown names and blank items yield a complete short line");
 var targets = new Dictionary<uint, Target> { [10] = new(10, false, true, 0, 0, 0), [20] = new(20, true, true, 0, 0, 5, 1) };
 var board = new Board();
 Command Create(Need n, uint t) => new(Operation.Create, 0, n, t, default);
@@ -65,7 +84,7 @@ var focus = board.Requests.Last();
 Check(board.Apply(2, Respond(focus.Id, Reply.Take), peers, targets, 102) && board.Apply(3, Respond(focus.Id, Reply.Take), peers, targets, 102), "focus permits multiple participants");
 Check(focus.Owner == null && focus.Replies.Count == 2, "team requests do not imply sole owner");
 var loadout = new WheelLoadout();
-Check(loadout.Self.Length == 8 && loadout.Enemy.Length == 6, "eight self and six enemy slots");
+Check(loadout.Self.Length == 8 && loadout.Enemy.SequenceEqual(new[] { Need.Focus, Need.Vulnerable, Need.Weak, Need.BreakArtifact }), "four fixed commands precede dynamic enemy slots");
 loadout.Replace(true, 3, Need.Souls);
 Check(loadout.Self[3] == Need.Souls && loadout.Self.Length == 8, "reserve command replaces slot");
 loadout.Replace(true, 0, Need.Strength);
@@ -185,4 +204,127 @@ Check(!deathBoard.Observe(deathTargets, peers, true) && deathBoard.Requests.Sing
 Check(!deathBoard.Apply(1, Create(Need.Block, 1), peers, deathTargets, 2), "dead player cannot request block");
 Check(!deathBoard.Apply(2, Create(Need.RequestSl, 1), peers, deathTargets, 2), "another player cannot request SL as dead teammate");
 Check(deathBoard.Apply(1, Create(Need.Focus, 2), peers, deathTargets, 2), "dead player can request focus on live enemy");
+var normalProgress = JsonNode.Parse("""
+{"schema_version":24,"max_multiplayer_ascension":4,"preferred_multiplayer_ascension":2,"unique_id":"normal-id","total_playtime":100,
+"character_stats":[{"id":"CHARACTER.FOOL","max_ascension":1,"total_wins":1,"preferred_ascension":0},{"id":"CHARACTER.IRONCLAD","max_ascension":2,"total_wins":3},{"id":"CHARACTER.CUSTOM","max_ascension":8}],
+"epochs":[{"id":"FOOL4_EPOCH","state":"revealed","obtain_date":123},{"id":"UNRELATED","state":"revealed","obtain_date":456}]}
+""")!.AsObject();
+var moddedProgress = JsonNode.Parse("""
+{"schema_version":24,"max_multiplayer_ascension":7,"preferred_multiplayer_ascension":6,"unique_id":"modded-id","total_playtime":900,
+"character_stats":[{"id":"CHARACTER.FOOL","max_ascension":0,"total_wins":0},{"id":"CHARACTER.IRONCLAD","max_ascension":10,"total_wins":25}],
+"epochs":[{"id":"FOOL4_EPOCH","state":"not_obtained","obtain_date":0}]}
+""")!.AsObject();
+JsonObject Character(JsonObject data, string id) => data["character_stats"]!.AsArray().OfType<JsonObject>().Single(item => item["id"]!.GetValue<string>() == id);
+var normalBefore = normalProgress.DeepClone();
+var moddedBefore = moddedProgress.DeepClone();
+var syncedProgress = AscensionMerge.Merge(normalProgress, moddedProgress);
+Check(Character(syncedProgress.First,"CHARACTER.IRONCLAD")["max_ascension"]!.GetValue<int>() == 10, "sync copies higher modded character level to normal");
+Check(Character(syncedProgress.Second,"CHARACTER.FOOL")["max_ascension"]!.GetValue<int>() == 1, "sync copies higher normal character level to modded");
+Check(syncedProgress.First["max_multiplayer_ascension"]!.GetValue<int>() == 7 && syncedProgress.Second["max_multiplayer_ascension"]!.GetValue<int>() == 7, "sync uses already recorded multiplayer maximum");
+Check(syncedProgress.First["preferred_multiplayer_ascension"]!.GetValue<int>() == 2 && syncedProgress.Second["preferred_multiplayer_ascension"]!.GetValue<int>() == 6, "sync preserves chosen room difficulties");
+Check(Character(syncedProgress.First,"CHARACTER.IRONCLAD")["total_wins"]!.GetValue<int>() == 3 && Character(syncedProgress.Second,"CHARACTER.IRONCLAD")["total_wins"]!.GetValue<int>() == 25, "sync preserves independent win counts");
+Check(syncedProgress.First["unique_id"]!.GetValue<string>() == "normal-id" && syncedProgress.Second["total_playtime"]!.GetValue<int>() == 900, "sync preserves profile identity and unrelated progress");
+Check(JsonNode.DeepEquals(normalProgress, normalBefore) && JsonNode.DeepEquals(moddedProgress, moddedBefore), "sync planning does not mutate inputs");
+Check(syncedProgress.Second["epochs"]!.AsArray().OfType<JsonObject>().Single()["state"]!.GetValue<string>() == "revealed", "sync transfers existing ascension unlock");
+Check(syncedProgress.Second["epochs"]!.AsArray().OfType<JsonObject>().Single()["obtain_date"]!.GetValue<int>() == 123, "sync retains earned unlock date");
+Check(syncedProgress.Second["character_stats"]!.AsArray().OfType<JsonObject>().All(item => item["id"]!.GetValue<string>() != "CHARACTER.CUSTOM"), "sync excludes foreign mod characters");
+Check(syncedProgress.Second["epochs"]!.AsArray().Count == 1, "sync excludes unrelated unlocks");
+var syncedAgain = AscensionMerge.Merge(syncedProgress.First, syncedProgress.Second);
+Check(JsonNode.DeepEquals(syncedAgain.First, syncedProgress.First) && JsonNode.DeepEquals(syncedAgain.Second, syncedProgress.Second), "sync is idempotent");
+var incompatible = (JsonObject)moddedProgress.DeepClone(); incompatible["schema_version"] = 25;
+bool schemaRejected = false;
+try { AscensionMerge.Merge(normalProgress,incompatible); } catch(InvalidDataException) { schemaRejected = true; }
+Check(schemaRejected, "sync rejects different save schemas");
+var invalidLevel = (JsonObject)moddedProgress.DeepClone(); invalidLevel["max_multiplayer_ascension"] = 99;
+bool invalidRejected = false;
+try { AscensionMerge.Merge(normalProgress,invalidLevel); } catch(InvalidDataException) { invalidRejected = true; }
+Check(invalidRejected, "sync rejects invalid levels before writing");
+var absentCharacter = (JsonObject)moddedProgress.DeepClone(); absentCharacter["character_stats"] = new JsonArray();
+Check(Character(AscensionMerge.Merge(normalProgress,absentCharacter).Second,"CHARACTER.FOOL")["max_ascension"]!.GetValue<int>() == 1, "sync adds missing built-in character unlock only");
+var unrelatedNormal = (JsonObject)normalProgress.DeepClone();
+var unrelatedModded = (JsonObject)moddedProgress.DeepClone();
+unrelatedNormal["epochs"]!.AsArray().Add(new JsonObject { ["id"]="FOOL3_EPOCH", ["state"]="revealed", ["obtain_date"]=321 });
+unrelatedModded["epochs"]!.AsArray().Add(new JsonObject { ["id"]="FOOL3_EPOCH", ["state"]="not_obtained", ["obtain_date"]=0 });
+Check(AscensionMerge.Merge(unrelatedNormal, unrelatedModded).Second["epochs"]!.AsArray().OfType<JsonObject>()
+    .Single(epoch => epoch["id"]!.GetValue<string>() == "FOOL3_EPOCH")["state"]!.GetValue<string>() == "not_obtained", "sync leaves unrelated Fool third epoch independent");
+var potionBoard = new Board();
+var potionOffer = new PotionOffer(2, 0, "POTION.BLOCK_POTION");
+var offers = new HashSet<PotionOffer> { potionOffer };
+var potionTargets = new Dictionary<uint, Target> { [1] = new(1, true, true, 0, 0, 0, 1) };
+Check(!potionBoard.Apply(1, new(Operation.Create, 0, Need.PotionSupport, 1, Reply.Take, potionOffer), peers, potionTargets, 1), "potion request requires verified inventory");
+Check(potionBoard.Apply(1, new(Operation.Create, 0, Need.PotionSupport, 1, Reply.Take, potionOffer), peers, potionTargets, 2, offers), "potion request accepts current teammate offer");
+Check(potionBoard.Requests.Single().Potion == potionOffer, "potion request retains exact holder slot and id");
+Check(!potionBoard.Apply(1, new(Operation.Create, 0, Need.PotionSupport, 1, Reply.Take, potionOffer), peers, potionTargets, 4, offers), "duplicate potion request rejected");
+Check(!SnapshotValidation.IsValid([new Request { Id = 1, Author = 1, Need = Need.PotionSupport, Potion = new(1, 0, "POTION.X") }]), "self supplied potion offer rejected in snapshot");
+Check(!Board.ValidPotion(new(2, -1, "POTION.X")), "invalid potion slot rejected");
+Check(potionBoard.Observe(targets, peers, true, new HashSet<PotionOffer>()) && !potionBoard.Requests.Single().Active, "removed potion expires request without claiming fulfillment");
+Console.WriteLine($"{checks} total checks passed");
+var slBytes = System.Text.Encoding.UTF8.GetBytes(new string('a', 50000) + "真实中文存档");
+var slEncoded = SlTransfer.Encode(slBytes);
+var slTransfer = new SlTransfer(slEncoded.Hash, slEncoded.Chunks.Length);
+foreach (int chunk in Enumerable.Range(0, slEncoded.Chunks.Length).Reverse()) Check(slTransfer.Add(chunk, slEncoded.Chunks[chunk]), "SL accepts bounded chunks out of order");
+Check(slTransfer.Decode().SequenceEqual(slBytes), "SL verifies complete compressed checkpoint");
+Check(slTransfer.Add(0, slEncoded.Chunks[0]) && !slTransfer.Add(0, [1,2,3]), "SL duplicate chunks are idempotent and conflicting chunks rejected");
+Check(!slTransfer.Add(-1, [1]) && !slTransfer.Add(0, new byte[8193]), "SL rejects invalid chunk indices and sizes");
+var wrongHash = new SlTransfer(new string('0',64), slEncoded.Chunks.Length);
+for(int chunk=0;chunk<slEncoded.Chunks.Length;chunk++) wrongHash.Add(chunk, slEncoded.Chunks[chunk]);
+bool badHash = false; try { wrongHash.Decode(); } catch(InvalidDataException) { badHash = true; }
+Check(badHash, "SL corrupt checkpoint cannot load");
+string token = new('a',32), hash = new('b',64);
+var slGate = new SlCommitGate([1UL,2UL,3UL,4UL], token, hash);
+Check(!slGate.Ready(99,token,hash) && !slGate.Ready(1,new string('c',32),hash) && !slGate.Ready(1,token,new string('c',64)), "SL rejects nonmembers and stale confirmations");
+slGate.Ready(1,token,hash); slGate.Ready(2,token,hash); slGate.Ready(3,token,hash);
+Check(!slGate.Commit(), "SL cannot commit before every player is ready");
+slGate.Ready(4,token,hash); Check(slGate.Commit() && !slGate.Commit(), "SL commits exactly once");
+slGate.Loaded(4,token,hash); slGate.Loaded(1,token,hash); slGate.Loaded(2,token,hash);
+Check(!slGate.Finish(), "SL waits for every loaded player"); slGate.Loaded(3,token,hash);
+Check(slGate.Finish() && !slGate.Finish(), "SL resumes exactly once after full loading barrier");
+var cancelledGate = new SlCommitGate([1UL],token,hash); cancelledGate.Ready(1,token,hash); cancelledGate.Cancel();
+Check(!cancelledGate.Commit() && !cancelledGate.Loaded(1,token,hash), "cancelled SL never commits or resumes");
+Console.WriteLine($"{checks} total checks including native SL passed");
+var modeNormal = (JsonObject)normalProgress.DeepClone(); var modeModded = (JsonObject)moddedProgress.DeepClone();
+modeNormal["epochs"]!.AsArray().Add(new JsonObject { ["id"]="BLITZ_EPOCH", ["state"]="revealed", ["obtain_date"]=1234 });
+modeNormal["epochs"]!.AsArray().Add(new JsonObject { ["id"]="DREAD_EPOCH", ["state"]="revealed", ["obtain_date"]=2345 });
+modeModded["epochs"]!.AsArray().Add(new JsonObject { ["id"]="BLITZ_EPOCH", ["state"]="not_obtained", ["obtain_date"]=0 });
+modeNormal["max_blitz_ascension"] = 3; modeModded["max_blitz_ascension"] = 5; modeNormal["preferred_blitz_ascension"] = 1;
+var modeMerge = AscensionMerge.Merge(modeNormal,modeModded);
+Check(modeMerge.Second["epochs"]!.AsArray().OfType<JsonObject>().Single(e => e["id"]!.GetValue<string>()=="BLITZ_EPOCH")["state"]!.GetValue<string>()=="revealed", "existing Blitz mode unlock reaches modded save");
+Check(modeMerge.Second["epochs"]!.AsArray().OfType<JsonObject>().Single(e => e["id"]!.GetValue<string>()=="DREAD_EPOCH")["obtain_date"]!.GetValue<int>()==2345, "existing Dread mode unlock and date reach modded save");
+Check(modeMerge.First["max_blitz_ascension"]!.GetValue<int>()==5 && modeMerge.First["preferred_blitz_ascension"]!.GetValue<int>()==1, "Blitz maximum sync preserves chosen difficulty");
+var badBlitz = (JsonObject)modeNormal.DeepClone(); badBlitz["max_blitz_ascension"]=6; bool rejectedBlitz=false;
+try { AscensionMerge.Merge(badBlitz,modeModded); } catch(InvalidDataException) { rejectedBlitz=true; }
+Check(rejectedBlitz, "Blitz sync respects native maximum of five");
+Console.WriteLine($"{checks} total checks including modes passed");
+var cardBoard = new Board(); var cardOffer = new CardOffer(2, 0, "CARD.HELP"); var cardOffers = new HashSet<CardOffer> { cardOffer };
+Check(!cardBoard.Apply(1, new(Operation.Create,0,Need.CardSupport,1,Reply.Take,Card:cardOffer),peers,potionTargets,1), "card request requires actual playable hand verification");
+Check(cardBoard.Apply(1, new(Operation.Create,0,Need.CardSupport,1,Reply.Take,Card:cardOffer),peers,potionTargets,2,cards:cardOffers), "verified teammate interaction card can be requested");
+int cardRequestId=cardBoard.Requests.Single().Id;
+Check(!cardBoard.Apply(3,new(Operation.Respond,cardRequestId,default,0,Reply.Take),peers,potionTargets,3,cards:cardOffers), "only actual card holder can promise the requested card");
+Check(cardBoard.Apply(2,new(Operation.Respond,cardRequestId,default,0,Reply.Take),peers,potionTargets,4,cards:cardOffers), "actual card holder can accept request");
+Check(cardBoard.Observe(potionTargets,peers,true,cards:new HashSet<CardOffer>()) && cardBoard.Requests.Single().Status==Status.Expired, "played or removed card expires rather than falsely completes request");
+Check(!Board.ValidCard(new(2,10,"CARD.HELP")), "interaction cards respect ten card hand limit");
+Console.WriteLine($"{checks} total checks including dynamic cards passed");
+var enemyBoard = new Board();
+var enemyTargets = new Dictionary<uint, Target>(targets);
+Check(!enemyBoard.Apply(1, Create(Need.BreakArtifact, 10), peers, enemyTargets, 0), "target without artifact cannot receive a break request");
+enemyTargets[10] = enemyTargets[10] with { Artifact = 2 };
+Check(enemyBoard.Apply(1, Create(Need.BreakArtifact, 10), peers, enemyTargets, 1), "artifact request records actual stacks");
+enemyTargets[10] = enemyTargets[10] with { Artifact = 1 };
+enemyBoard.Observe(enemyTargets, peers, true);
+Check(enemyBoard.Requests.Single().Active, "partial artifact removal keeps the request pending");
+enemyTargets[10] = enemyTargets[10] with { Artifact = 0 };
+Check(enemyBoard.Observe(enemyTargets, peers, true) && enemyBoard.Requests.Single().Status == Status.Done, "last artifact layer completes the request");
+var attackOffer = cardOffer with { CombatIndex = 41 };
+var attacks = new HashSet<CardOffer> { attackOffer };
+var direct = Create(Need.EnemyCard, 10) with { Card = attackOffer };
+Check(!enemyBoard.Apply(1, direct, peers, enemyTargets, 2), "unavailable enemy card is rejected");
+Check(!enemyBoard.Apply(1, direct, peers, enemyTargets, 2, cards:new HashSet<CardOffer> { attackOffer with { CombatIndex = 42 } }), "same-name replacement card cannot inherit the request");
+Check(enemyBoard.Apply(1, direct, peers, enemyTargets, 2, cards:new HashSet<CardOffer> { attackOffer with { Slot = 3 } }), "same exact card remains available after moving in the hand");
+int directedId = enemyBoard.Requests.Last().Id;
+Check(!enemyBoard.Apply(3, Respond(directedId, Reply.Wait), peers, enemyTargets, 3), "another player cannot answer a directed request");
+Check(enemyBoard.Apply(2, Respond(directedId, Reply.Take), peers, enemyTargets, 3), "named card holder can answer");
+Check(!enemyBoard.Apply(1, direct with { Target = 20 }, peers, enemyTargets, 4, cards:attacks), "enemy item cannot target a player");
+Check(!enemyBoard.Apply(2, direct, peers, enemyTargets, 4, cards:attacks), "cannot request your own attack card");
+Check(enemyBoard.Observe(enemyTargets, peers, true, enemyItemAvailable: _ => false) && enemyBoard.Requests.Last().Status == Status.Expired, "stale targeted offer expires");
+VoiceChoiceChecks.Run(Check);
 Console.WriteLine($"{checks} total checks passed");

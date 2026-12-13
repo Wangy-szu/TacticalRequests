@@ -1,0 +1,39 @@
+Tactical Requests 离线 AI 语音 · 第三方许可与修改说明
+
+模型与授权来源
+
+hexgrad 在 Kokoro-82M-v1.1-zh 模型仓库标注了 Apache License 2.0。本包依据该公开许可分发模型及以下四个普通话预置音色。许可证英文全文见同目录 Kokoro-LICENSE.txt。
+模型作者在模型卡中说明，中文训练数据由 LongMaoData 许可给模型团队。本项目可核对的授权材料为上游模型卡和公开许可证。录音者个人合同未在这些材料中公开。播报和试听均为 AI 合成，音色使用上游编号。
+https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/blob/01e7505bd6a7a2ac4975463114c3a7650a9f7218/README.md
+
+随包文件与修改
+
+model.int8.onnx 和 tokens.txt 来源于 csukuangfj 发布的 INT8 ONNX 转换版。Tactical Requests 修改了随包 model.int8.onnx 的计算图，加入时长和基频控制，可在同一次推理中按各语段预测的时长计算音高曲线。新图还提供预测时长和基频两个辅助输出。模型权重保留上游原始字节。tokens.txt 按原文件分发。
+https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1/tree/155831f1b4ba23b1f5c058be6a61df90cefb2a37
+
+party-voices.bin 由 Tactical Requests 从 hexgrad 的以下原件中取出音色参数，按游戏中四种音色的顺序拼接。MOD 改变了文件封装与排列，保留每个参数的原始字节。
+
+  游戏音色    上游音色    原始文件
+  年轻女声    zf_001     voices/zf_001.pt
+  年长男声    zm_033     voices/zm_033.pt
+  成熟女声    zf_079     voices/zf_079.pt
+  年轻男声    zm_020     voices/zm_020.pt
+
+年龄感是本 MOD 对合成声音的听感描述。MOD 可以在语音合成时调整各音素的时长与基频。固定的上游版本、原文件、修改后的模型、音色参数与合并文件的 SHA-256 均见同目录 Kokoro-sources.json。
+https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/tree/01e7505bd6a7a2ac4975463114c3a7650a9f7218/voices
+
+其他语音组件
+
+The Mandarin symbol mapping in TacticalSpeechEngine adapts the Apache-2.0
+Misaki zh_frontend mapping for input from the Windows ICU transliterator.
+Misaki by hexgrad, derived from PaddleSpeech. Copyright (c) 2021 PaddlePaddle Authors. All Rights Reserved.
+https://github.com/hexgrad/misaki/blob/main/misaki/zh_frontend.py
+
+English pronunciations use CMUdict. Copyright (C) 1993-2015 Carnegie Mellon University.
+See CMUdict-LICENSE.txt. The dictionary is reproduced without modification.
+https://github.com/cmusphinx/cmudict
+
+ONNX Runtime 1.23.2, Copyright (c) Microsoft Corporation. All rights reserved.
+The runtime is provided under the MIT license with its accompanying third-party notices.
+See OnnxRuntime-LICENSE.txt and OnnxRuntime-ThirdPartyNotices.txt.
+https://github.com/microsoft/onnxruntime/tree/v1.23.2
